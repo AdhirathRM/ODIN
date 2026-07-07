@@ -1,3 +1,5 @@
+use client;
+
 import { useState, useEffect } from 'react';
 import Image from 'next/image';
 
@@ -30,7 +32,7 @@ function Page() {
               </div>
               <div className="bg-red-600 p-2 rounded-lg shadow-[0_0_15px_rgba(220,38,38,0.5)]">
                 <h3 className="text-lg font-bold text-white">RAM</h3>
-                <div className="bg-red-600 p-2 rounded-lg shadow-[0_0_15px_rgba(220,38,38,0.5)]">
+                <div className="bg-red-600 p-2 rounded-lg shadow-[0_0_15px_rgba(220,38,38.0.5)]">
                   <div className="bg-red-600 h-4 rounded-lg" style={{ width: `${ramUsage}%` }}></div>
                 </div>
               </div>
