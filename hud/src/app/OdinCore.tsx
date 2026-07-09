@@ -5,13 +5,15 @@ import { Canvas, useFrame } from '@react-three/fiber';
 import { Sphere, Icosahedron, MeshDistortMaterial, Sparkles } from '@react-three/drei';
 import * as THREE from 'three';
 
+// 1. Added isPet to the interface
 interface OdinCoreProps {
   isListening: boolean;
-  isProcessing: boolean; 
+  isProcessing: boolean;
   onClick: () => void;
+  isPet?: boolean; 
 }
 
-// 1. The Core AI Mesh
+// 2. The Core AI Mesh (Your exact flowing distort mesh)
 function FlowingCore({ isListening, isProcessing }: { isListening: boolean; isProcessing: boolean }) {
   const groupRef = useRef<THREE.Group>(null);
   
@@ -115,7 +117,7 @@ function FlowingCore({ isListening, isProcessing }: { isListening: boolean; isPr
   );
 }
 
-// 2. The Particles (Extracted into its own component so useFrame works safely)
+// 3. The Particles (Your Sparkles)
 function AmbientDust({ isListening, isProcessing }: { isListening: boolean; isProcessing: boolean }) {
   const dustRef = useRef<THREE.Group>(null);
   
@@ -140,8 +142,8 @@ function AmbientDust({ isListening, isProcessing }: { isListening: boolean; isPr
   );
 }
 
-// 3. The Canvas Wrapper
-export default function OdinCore({ isListening, isProcessing, onClick }: OdinCoreProps) {
+// 4. The Canvas Wrapper (With the isPet check)
+export default function OdinCore({ isListening, isProcessing, onClick, isPet = false }: OdinCoreProps) {
   return (
     <div 
       className="w-full h-full cursor-pointer"
@@ -150,10 +152,9 @@ export default function OdinCore({ isListening, isProcessing, onClick }: OdinCor
       <Canvas camera={{ position: [0, 0, 4] }}>
         <ambientLight intensity={2} />
         
-        {/* Render the extracted dust component inside the Canvas */}
-        <AmbientDust isListening={isListening} isProcessing={isProcessing} />
+        {/* THE FIX: Only render the Sparkles if we are NOT in pet mode */}
+        {!isPet && <AmbientDust isListening={isListening} isProcessing={isProcessing} />}
         
-        {/* Render the AI core inside the Canvas */}
         <FlowingCore isListening={isListening} isProcessing={isProcessing} />
       </Canvas>
     </div>

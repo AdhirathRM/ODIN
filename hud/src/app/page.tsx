@@ -1,22 +1,23 @@
 "use client";
 
 import { useState, useEffect, useRef } from 'react';
-import { Cpu, HardDrive, Activity, Shield, Terminal as TerminalIcon, Radio, CloudLightning, Send } from 'lucide-react';
+import { Cpu, HardDrive, Activity, Shield, Terminal as TerminalIcon, Radio, CloudLightning, Send, Image as ImageIcon } from 'lucide-react';
 import OdinCore from './OdinCore';
 
 export default function Home() {
-  const [stats, setStats] = useState({ cpu: 42, ram: 68, net: 124 });
+  const [stats, setStats] = useState({ cpu: 0, gpu: 0, ram: 0, net: 0 });
+  const [weather, setWeather] = useState({ temp: "--", humidity: "--" });
   const [logs, setLogs] = useState<string[]>([
     "[SYSTEM] INITIATING O.D.I.N. CORE...",
     "[SECURITY] FIREWALL STATUS: SECURE",
     "[NETWORK] LOCAL QWEN CORE ONLINE",
-    "[SYSTEM] LOCAL VOSK AUDIO ENGINE SYNCED"
+    "[SYSTEM] LIVE TELEMETRY SYNCED"
   ]);
   const [isListening, setIsListening] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [textInput, setTextInput] = useState("");
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
   
-  // New raw audio recorders to replace the blocked Speech API
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
 
@@ -25,16 +26,25 @@ export default function Home() {
   };
 
   const askOdin = async (messageText: string) => {
-    if (!messageText.trim()) return;
+    // Allow submission if there's text OR an image
+    if (!messageText.trim() && !imagePreview) return;
     
     setIsProcessing(true);
-    addLog("[SYSTEM] PROCESSING QUERY THROUGH LOCAL QWEN CORE...");
+    addLog(imagePreview ? "[SYSTEM] ROUTING TO LLava CORE..." : "[SYSTEM] PROCESSING QUERY THROUGH LOCAL QWEN CORE...");
     
     try {
+      const payload: any = { message: messageText || "Analyze this." };
+      if (imagePreview) {
+        payload.image = imagePreview;
+      }
+
+      // Clear preview immediately so the UI feels responsive
+      setImagePreview(null);
+
       const response = await fetch('http://localhost:5000/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: messageText })
+        body: JSON.stringify(payload)
       });
 
       const data = await response.json();
@@ -55,10 +65,28 @@ export default function Home() {
 
   const handleTextSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!textInput.trim()) return;
-    addLog(`[USER TEXT]: "${textInput.toUpperCase()}"`);
+    if (!textInput.trim() && !imagePreview) return;
+    
+    if (imagePreview) {
+        addLog(`[USER TEXT+OPTICS]: "${textInput.toUpperCase()}"`);
+    } else {
+        addLog(`[USER TEXT]: "${textInput.toUpperCase()}"`);
+    }
+    
     askOdin(textInput);
     setTextInput(""); 
+  };
+
+  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        setImagePreview(reader.result as string);
+        addLog(`[SYSTEM] OPTICAL DATA LOADED: ${file.name.toUpperCase()}`);
+      };
+      reader.readAsDataURL(file); // Converts image to Base64
+    }
   };
 
   const speak = (text: string) => {
@@ -79,13 +107,11 @@ export default function Home() {
 
   const handleToggleListen = async () => {
     if (isListening) {
-      // Stop recording
       if (mediaRecorderRef.current) {
         mediaRecorderRef.current.stop();
         setIsListening(false);
       }
     } else {
-      // Start recording raw audio
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         const mediaRecorder = new MediaRecorder(stream);
@@ -107,7 +133,6 @@ export default function Home() {
           formData.append('audio', audioBlob, 'recording.webm');
 
           try {
-            // Send raw audio to your Node.js server, which passes it to Python Vosk
             const transcribeRes = await fetch('http://localhost:5000/api/transcribe', {
               method: 'POST',
               body: formData,
@@ -117,6 +142,7 @@ export default function Home() {
             
             if (transcribeData.text && transcribeData.text.trim().length > 0) {
                 addLog(`[USER VOICE]: "${transcribeData.text.toUpperCase()}"`);
+                // If there's an image preview waiting, attach it to the voice command!
                 askOdin(transcribeData.text);
             } else {
                 addLog("[SYSTEM] AUDIO UNRECOGNIZABLE OR EMPTY.");
@@ -127,7 +153,6 @@ export default function Home() {
             setIsProcessing(false);
           }
           
-          // Shut off the mic to keep the browser tab clean
           stream.getTracks().forEach(track => track.stop());
         };
 
@@ -142,14 +167,37 @@ export default function Home() {
     }
   };
 
+  // Fetch Live Hardware Stats
   useEffect(() => {
-    const interval = setInterval(() => {
-      setStats({
-        cpu: Math.floor(Math.random() * (65 - 35) + 35),
-        ram: Math.floor(Math.random() * (72 - 65) + 65),
-        net: Math.floor(Math.random() * (150 - 110) + 110)
-      });
-    }, 3000);
+    const fetchStats = async () => {
+      try {
+        const res = await fetch('http://localhost:5000/api/stats');
+        const data = await res.json();
+        setStats(data);
+      } catch (err) {
+        console.error("Failed to fetch stats");
+      }
+    };
+    
+    fetchStats();
+    const interval = setInterval(fetchStats, 3000); 
+    return () => clearInterval(interval);
+  }, []);
+
+  // Fetch Live Weather Data on Boot
+  useEffect(() => {
+    const fetchWeather = async () => {
+      try {
+        const res = await fetch('http://localhost:5000/api/weather');
+        const data = await res.json();
+        setWeather({ temp: `${data.temp}°C`, humidity: `${data.humidity}%` });
+      } catch (err) {
+        console.error("Failed to fetch weather");
+      }
+    };
+    
+    fetchWeather();
+    const interval = setInterval(fetchWeather, 1800000); 
     return () => clearInterval(interval);
   }, []);
 
@@ -166,17 +214,23 @@ export default function Home() {
           <div>
             <div className="flex justify-between text-xs mb-1"><span>CPU_LOAD</span><span>{stats.cpu}%</span></div>
             <div className="w-full bg-red-950/40 h-2 rounded-full overflow-hidden border border-red-900/40">
-              <div className="bg-red-600 h-full transition-all duration-1000" style={{ width: `${stats.cpu}%` }}></div>
+              <div className="bg-red-600 h-full transition-all duration-500" style={{ width: `${stats.cpu}%` }}></div>
+            </div>
+          </div>
+          <div>
+            <div className="flex justify-between text-xs mb-1"><span>GPU_LOAD</span><span>{stats.gpu}%</span></div>
+            <div className="w-full bg-red-950/40 h-2 rounded-full overflow-hidden border border-red-900/40">
+              <div className="bg-red-600 h-full transition-all duration-500" style={{ width: `${stats.gpu}%` }}></div>
             </div>
           </div>
           <div>
             <div className="flex justify-between text-xs mb-1"><span>RAM_USAGE</span><span>{stats.ram}%</span></div>
             <div className="w-full bg-red-950/40 h-2 rounded-full overflow-hidden border border-red-900/40">
-              <div className="bg-red-600 h-full transition-all duration-1000" style={{ width: `${stats.ram}%` }}></div>
+              <div className="bg-red-600 h-full transition-all duration-500" style={{ width: `${stats.ram}%` }}></div>
             </div>
           </div>
         </div>
-        <div className="text-[10px] text-red-600 tracking-tight">STATUS: NOMINAL // LOCAL CPU INFRASTRUCTURE</div>
+        <div className="text-[10px] text-red-600 tracking-tight">STATUS: NOMINAL // LOCAL OMEN HARDWARE</div>
       </div>
 
       {/* TOP CENTER / RIGHT OVERLAYS */}
@@ -200,41 +254,69 @@ export default function Home() {
       {/* CENTER COMPONENT: FREE FLOATING CORE */}
       <div className="col-span-2 row-span-2 flex flex-col items-center justify-end p-4 relative z-0">
         
-        {/* The 3D Engine Canvas */}
         <div className="absolute inset-0 w-full h-full pointer-events-auto">
            <OdinCore isListening={isListening} isProcessing={isProcessing} onClick={handleToggleListen} />
         </div>
 
-        {/* THE INTERACTION BAR */}
-        <form onSubmit={handleTextSubmit} className="w-full max-w-xl relative z-20 flex gap-2 items-center bg-black/80 border border-red-600/40 rounded px-3 py-2 backdrop-blur-md shadow-[0_0_20px_rgba(0,0,0,0.8)] hover:border-red-600/80 transition-all mb-4">
-          <input 
-            type="text"
-            value={textInput}
-            onChange={(e) => setTextInput(e.target.value)}
-            placeholder={isProcessing ? "O.D.I.N. IS COMPUTING ANSWER..." : "TRANSMIT COMMAND TO NETWORK..."}
-            disabled={isProcessing}
-            className="flex-1 bg-transparent border-none outline-none text-red-400 placeholder-red-900/60 text-xs tracking-wider disabled:opacity-50"
-          />
-          <button type="submit" disabled={isProcessing} className="text-red-600 hover:text-red-400 p-1 transition-colors disabled:opacity-30 cursor-pointer">
-            <Send className="w-4 h-4" />
-          </button>
-        </form>
+        <div className="w-full max-w-xl relative z-20 flex flex-col gap-2 mb-4">
+          
+          {/* OPTICAL PREVIEW ZONE */}
+          {imagePreview && (
+            <div className="relative w-24 h-24 border border-red-600/40 rounded bg-black/80 p-1 backdrop-blur-md shadow-[0_0_15px_rgba(220,38,38,0.3)] self-end">
+              <img src={imagePreview} alt="Optical Upload" className="w-full h-full object-cover rounded opacity-80" />
+              <button
+                type="button"
+                onClick={() => setImagePreview(null)}
+                className="absolute -top-2 -right-2 bg-red-900 text-white text-xs w-5 h-5 rounded-full flex items-center justify-center hover:bg-red-600 shadow-[0_0_10px_rgba(220,38,38,0.8)]"
+              >
+                X
+              </button>
+            </div>
+          )}
+
+          {/* CHAT INPUT ROW */}
+          <form onSubmit={handleTextSubmit} className="w-full flex gap-2 items-center bg-black/80 border border-red-600/40 rounded px-3 py-2 backdrop-blur-md shadow-[0_0_20px_rgba(0,0,0,0.8)] hover:border-red-600/80 transition-all">
+            
+            {/* OPTICS UPLOAD BUTTON */}
+            <label className="cursor-pointer text-red-600 hover:text-red-400 p-1 transition-colors group relative">
+              <ImageIcon className="w-5 h-5" />
+              <input type="file" accept="image/*" className="hidden" onChange={handleImageUpload} />
+              {/* Tooltip */}
+              <span className="absolute -top-8 left-1/2 -translate-x-1/2 bg-black border border-red-900/50 text-red-500 text-[10px] px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap">
+                FEED SENSOR
+              </span>
+            </label>
+
+            <input 
+              type="text"
+              value={textInput}
+              onChange={(e) => setTextInput(e.target.value)}
+              placeholder={isProcessing ? "O.D.I.N. IS COMPUTING ANSWER..." : "TRANSMIT COMMAND TO NETWORK..."}
+              disabled={isProcessing}
+              className="flex-1 bg-transparent border-none outline-none text-red-400 placeholder-red-900/60 text-xs tracking-wider disabled:opacity-50"
+            />
+            
+            <button type="submit" disabled={isProcessing} className="text-red-600 hover:text-red-400 p-1 transition-colors disabled:opacity-30 cursor-pointer">
+              <Send className="w-4 h-4" />
+            </button>
+          </form>
+        </div>
       </div>
 
-      {/* BOTTOM LEFT: ENVIRONMENT / MATRIX DATA */}
+      {/* BOTTOM LEFT: LIVE ENVIRONMENT DATA */}
       <div className="row-span-1 col-span-1 border border-red-600/40 bg-black/60 p-4 rounded backdrop-blur-md shadow-[0_0_15px_rgba(220,38,38,0.15)] flex flex-col justify-between z-10">
         <div className="flex items-center gap-2 border-b border-red-600/30 pb-2">
           <CloudLightning className="w-5 h-5 text-red-500" />
-          <h2 className="text-sm font-bold tracking-widest text-red-400">ENV_FEED // MATRIX</h2>
+          <h2 className="text-sm font-bold tracking-widest text-red-400">ENV_FEED // ATMOSPHERE</h2>
         </div>
         <div className="my-2 space-y-1 text-xs">
-          <div className="flex justify-between"><span>THERMAL_INDEX</span><span className="text-red-400">24°C</span></div>
-          <div className="flex justify-between"><span>HUMIDITY</span><span>54%</span></div>
-          <div className="flex justify-between"><span>AIR_THREAT_LVL</span><span className="text-green-400">0.00%</span></div>
+          <div className="flex justify-between"><span>THERMAL_INDEX</span><span className="text-red-400">{weather.temp}</span></div>
+          <div className="flex justify-between"><span>HUMIDITY</span><span>{weather.humidity}</span></div>
+          <div className="flex justify-between"><span>LOCATION_LOCK</span><span className="text-green-400">BENGALURU</span></div>
         </div>
         <div className="flex items-center gap-2 text-[10px] text-green-500">
           <Shield className="w-3 h-3" />
-          <span>ENVIRONMENT CONDITIONS SAFE</span>
+          <span>SENSORS NOMINAL</span>
         </div>
       </div>
 
