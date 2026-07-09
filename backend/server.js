@@ -8,6 +8,7 @@ const os = require('os');
 
 const app = express();
 app.use(cors());
+
 // Expand bandwidth for high-res optical data (Base64 images)
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
@@ -23,9 +24,9 @@ RESPONSE RULES:
 - Do not use emojis.
 
 ACTION PROTOCOL:
-- You can physically control the browser using an action tag placed at the absolute end of your response: [OPEN: url]
-- CRITICAL CRITERIA: ONLY use the [OPEN: url] tag if the user explicitly commands you to open, launch, or navigate to a specific website or app.
-- NEVER use the [OPEN: url] tag to search for information. You have live data access. Just answer the user directly.`;
+- You can physically control the browser using an action tag placed at the absolute end of your response: [OPEN: target]
+- CRITICAL CRITERIA: ONLY use the [OPEN: target] tag if the user explicitly commands you to open, launch, or navigate to a specific website or app (e.g., [OPEN: spotify], [OPEN: youtube], [OPEN: github.com]).
+- NEVER use the [OPEN: target] tag to search for information. You have live data access. Just answer the user directly.`;
 
 let conversationHistory = [];
 
@@ -127,16 +128,13 @@ app.post('/api/transcribe', upload.single('audio'), (req, res) => {
 
 app.post('/api/chat', async (req, res) => {
   try {
-    // We now look for an optional 'image' property (Base64 string)
     const { message, image } = req.body;
     if (!message && !image) return res.status(400).json({ error: "Data empty." });
 
     console.log(`[USER]: ${message} ${image ? '[ATTACHED SENSOR IMAGE]' : ''}`);
     
-    // Construct the user message. If an image exists, strip the prefix and attach it.
     const userMessage = { role: 'user', content: message || "Analyze this image." };
     if (image) {
-        // Ollama requires raw base64 without the "data:image/png;base64," prefix
         userMessage.images = [image.replace(/^data:image\/\w+;base64,/, "")];
     }
 
@@ -157,7 +155,6 @@ app.post('/api/chat', async (req, res) => {
     - Omen Core CPU Load: ${currentCpuUsage}%
     - Omen Core RAM Usage: ${currentRam}%`;
 
-    // DYNAMIC MODEL ROUTING: Swap to the stable LLaVA vision engine if an image is present
     const targetModel = image ? 'llava' : 'qwen2.5';
 
     const response = await fetch('http://localhost:11434/api/chat', {
@@ -172,27 +169,60 @@ app.post('/api/chat', async (req, res) => {
 
     const data = await response.json();
     
-    // --- ADD THIS DEBUG LOG TO SEE WHAT THE AI ACTUALLY RETURNED ---
     console.log("Full AI Response Data:", JSON.stringify(data, null, 2));
 
-    // Safely extract the reply
     let reply = "";
     if (data.message && data.message.content) {
         reply = data.message.content;
-    } else if (data.response) { // Some models return 'response' instead of 'message.content'
+    } else if (data.response) {
         reply = data.response;
     } else {
         reply = "Core returned an unexpected format.";
     }
     
-    // Push the assistant's reply back to history (without the image data to save memory)
     conversationHistory.push({ role: 'assistant', content: reply });
 
+    // --- APP VS BROWSER SMART LAUNCHER ---
     const openMatch = reply.match(/\[OPEN:\s*(.+?)\]/i);
     if (openMatch) {
-        const urlToOpen = openMatch[1].trim();
-        exec(`start ${urlToOpen}`);
+        let targetUrl = openMatch[1].trim().toLowerCase();
+        
+        if (targetUrl.startsWith('http') || targetUrl.includes('.')) {
+            // It's definitely a URL, open it normally
+            if (!targetUrl.startsWith('http')) targetUrl = `https://${targetUrl}`;
+            exec(`start "" "${targetUrl}"`);
+        } else {
+            // It's a raw word (like 'spotify' or 'youtube'). Let PowerShell hunt it down.
+            const psScript = `
+                $app = '${targetUrl}';
+                $webUrl = 'https://www.' + $app + '.com';
+                $cmd = Get-Command $app -ErrorAction SilentlyContinue;
+                $exe = Get-Command ($app + '.exe') -ErrorAction SilentlyContinue;
+                $reg = Get-ItemProperty ('HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\' + $app + '.exe') -ErrorAction SilentlyContinue;
+                $regCU = Get-ItemProperty ('HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\' + $app + '.exe') -ErrorAction SilentlyContinue;
+                $uri = Get-Item ('Registry::HKEY_CLASSES_ROOT\\' + $app) -ErrorAction SilentlyContinue;
+                
+                if ($cmd -or $exe -or $reg -or $regCU) { 
+                    Start-Process $app; 
+                } elseif ($uri) { 
+                    Start-Process ($app + ':'); 
+                } else { 
+                    Start-Process $webUrl; 
+                }
+            `.replace(/\n/g, ' ').trim();
+
+            exec(`powershell -NoProfile -Command "${psScript}"`, (err) => {
+                if (err) console.error("[O.D.I.N. Launcher Error]:", err);
+            });
+        }
+        
+        // Strip the tag so the user doesn't see it
         reply = reply.replace(/\[OPEN:\s*(.+?)\]/i, '').trim();
+        
+        // THE FIX: If removing the tag leaves the reply empty, give it a default voice string
+        if (!reply) {
+            reply = `Initiating launch sequence for ${targetUrl}.`;
+        }
     }
 
     console.log(`[O.D.I.N.]: ${reply}`);
@@ -200,8 +230,62 @@ app.post('/api/chat', async (req, res) => {
 
   } catch (error) {
     console.error("Brain fault:", error);
+    
+    if (error.cause && error.cause.code === 'ECONNREFUSED') {
+        return res.status(503).json({ error: "Ollama core is still booting. Standby." });
+    }
+    
     res.status(500).json({ error: "Core connection severed." });
   }
+});
+
+// --- OS-LEVEL CONTROL INTEGRATION ---
+app.post('/api/system/command', (req, res) => {
+    const { action } = req.body;
+
+    if (!action) {
+        return res.status(400).json({ success: false, error: "No action parameter provided." });
+    }
+
+    console.log(`[O.D.I.N. Core] Executing system override sequence: ${action}`);
+
+    try {
+        if (action === 'shutdown_workspace') {
+            exec('taskkill /f /im code.exe', () => {});
+            exec('taskkill /f /im studio64.exe', () => {});
+            
+            exec('docker ps -q', (err, stdout) => {
+                if (!err && stdout && stdout.trim()) {
+                    exec('FOR /f "tokens=*" %i IN (\'docker ps -q\') DO docker stop %i', () => {});
+                }
+            });
+
+            return res.json({ success: true, message: "Workspace shutdown sequence completed." });
+        } 
+        
+        else if (action === 'sleep_system') {
+            exec('rundll32.exe powrprof.dll,SetSuspendState 0,1,0', () => {});
+            return res.json({ success: true, message: "System suspending power state." });
+        } 
+        
+        else if (action === 'lock_screen') {
+            exec('rundll32.exe user32.dll,LockWorkStation', () => {});
+            return res.json({ success: true, message: "Terminal secured and locked." });
+        }
+        
+        else if (action === 'clear_docker') {
+            exec('docker system prune -f', () => {});
+            return res.json({ success: true, message: "Docker ecosystem purged successfully." });
+        } 
+        
+        else {
+            return res.status(400).json({ success: false, error: `Action '${action}' is unmapped.` });
+        }
+
+    } catch (error) {
+        console.error("[CRITICAL] OS Command Engine Failure:", error);
+        return res.status(500).json({ success: false, error: "Internal core failure." });
+    }
 });
 
 const PORT = 5000;

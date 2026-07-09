@@ -5,16 +5,17 @@ import { Canvas, useFrame } from '@react-three/fiber';
 import { Sphere, Icosahedron, MeshDistortMaterial, Sparkles } from '@react-three/drei';
 import * as THREE from 'three';
 
-// 1. Added isPet to the interface
+// 1. Added isPet and isSpeaking to the interface
 interface OdinCoreProps {
   isListening: boolean;
   isProcessing: boolean;
+  isSpeaking?: boolean;
   onClick: () => void;
   isPet?: boolean; 
 }
 
-// 2. The Core AI Mesh (Your exact flowing distort mesh)
-function FlowingCore({ isListening, isProcessing }: { isListening: boolean; isProcessing: boolean }) {
+// 2. The Core AI Mesh (With smoothed audio-reactive proxy math)
+function FlowingCore({ isListening, isProcessing, isSpeaking }: { isListening: boolean; isProcessing: boolean; isSpeaking: boolean }) {
   const groupRef = useRef<THREE.Group>(null);
   
   const innerWeb = useRef<THREE.Mesh>(null);
@@ -32,9 +33,14 @@ function FlowingCore({ isListening, isProcessing }: { isListening: boolean; isPr
   const currentPulseAmp = useRef(0.05);
 
   useFrame((state, delta) => {
-    const targetRotSpeed = isProcessing ? 5.0 : isListening ? 2.0 : 0.5;
-    const targetPulseSpeed = isProcessing ? 12 : isListening ? 6 : 3;
-    const targetPulseAmp = isProcessing ? 0.15 : isListening ? 0.08 : 0.05;
+    // AUDIO PROXY MATH: Smoothed out the frequencies for a cleaner, less chaotic pulse
+    const voiceFrequency = isSpeaking ? Math.abs(Math.sin(state.clock.elapsedTime * 15) + Math.cos(state.clock.elapsedTime * 10)) : 0;
+
+    const targetRotSpeed = isSpeaking ? 1.0 : isProcessing ? 5.0 : isListening ? 2.0 : 0.5;
+    const targetPulseSpeed = isSpeaking ? 10 : isProcessing ? 12 : isListening ? 6 : 3;
+    
+    // Dialed back the amplitude spike
+    const targetPulseAmp = isSpeaking ? 0.08 + (voiceFrequency * 0.04) : isProcessing ? 0.15 : isListening ? 0.08 : 0.05;
 
     currentRotSpeed.current = THREE.MathUtils.lerp(currentRotSpeed.current, targetRotSpeed, delta * 4);
     currentPulseSpeed.current = THREE.MathUtils.lerp(currentPulseSpeed.current, targetPulseSpeed, delta * 4);
@@ -63,26 +69,30 @@ function FlowingCore({ isListening, isProcessing }: { isListening: boolean; isPr
       chaoticWeb.current.rotation.y -= delta * 0.3 * currentRotSpeed.current;
     }
 
+    // Pass the smoothed voice waves into the MeshDistortMaterial with lower ceilings
     if (innerMat.current) {
-      innerMat.current.distort = THREE.MathUtils.lerp(innerMat.current.distort, isProcessing ? 0.6 : isListening ? 0.4 : 0.2, delta * 5);
-      innerMat.current.speed = THREE.MathUtils.lerp(innerMat.current.speed, isProcessing ? 6 : 2, delta * 5);
-      innerMat.current.emissiveIntensity = THREE.MathUtils.lerp(innerMat.current.emissiveIntensity, isProcessing ? 4 : 2, delta * 5);
+      const speakingDistort = 0.4 + (voiceFrequency * 0.15);
+      innerMat.current.distort = THREE.MathUtils.lerp(innerMat.current.distort, isSpeaking ? speakingDistort : isProcessing ? 0.6 : isListening ? 0.4 : 0.2, delta * 5);
+      innerMat.current.speed = THREE.MathUtils.lerp(innerMat.current.speed, isSpeaking ? 8 : isProcessing ? 6 : 2, delta * 5);
+      innerMat.current.emissiveIntensity = THREE.MathUtils.lerp(innerMat.current.emissiveIntensity, isSpeaking ? 4 : isProcessing ? 4 : 2, delta * 5);
     }
 
     if (outerMat.current) {
-      outerMat.current.distort = THREE.MathUtils.lerp(outerMat.current.distort, isProcessing ? 0.8 : isListening ? 0.6 : 0.35, delta * 5);
-      outerMat.current.speed = THREE.MathUtils.lerp(outerMat.current.speed, isProcessing ? 5 : 1.5, delta * 5);
-      outerMat.current.emissiveIntensity = THREE.MathUtils.lerp(outerMat.current.emissiveIntensity, isProcessing ? 3 : 1.5, delta * 5);
+      const speakingDistort = 0.45 + (voiceFrequency * 0.2);
+      outerMat.current.distort = THREE.MathUtils.lerp(outerMat.current.distort, isSpeaking ? speakingDistort : isProcessing ? 0.8 : isListening ? 0.6 : 0.35, delta * 5);
+      outerMat.current.speed = THREE.MathUtils.lerp(outerMat.current.speed, isSpeaking ? 7 : isProcessing ? 5 : 1.5, delta * 5);
+      outerMat.current.emissiveIntensity = THREE.MathUtils.lerp(outerMat.current.emissiveIntensity, isSpeaking ? 3 : isProcessing ? 3 : 1.5, delta * 5);
     }
 
     if (chaoticMat.current) {
-      chaoticMat.current.distort = THREE.MathUtils.lerp(chaoticMat.current.distort, isProcessing ? 0.7 : 0.25, delta * 5);
-      chaoticMat.current.speed = THREE.MathUtils.lerp(chaoticMat.current.speed, isProcessing ? 4 : 1, delta * 5);
-      chaoticMat.current.emissiveIntensity = THREE.MathUtils.lerp(chaoticMat.current.emissiveIntensity, isProcessing ? 2 : 1, delta * 5);
+      const speakingDistort = 0.35 + (voiceFrequency * 0.15);
+      chaoticMat.current.distort = THREE.MathUtils.lerp(chaoticMat.current.distort, isSpeaking ? speakingDistort : isProcessing ? 0.7 : 0.25, delta * 5);
+      chaoticMat.current.speed = THREE.MathUtils.lerp(chaoticMat.current.speed, isSpeaking ? 6 : isProcessing ? 4 : 1, delta * 5);
+      chaoticMat.current.emissiveIntensity = THREE.MathUtils.lerp(chaoticMat.current.emissiveIntensity, isSpeaking ? 2 : isProcessing ? 2 : 1, delta * 5);
     }
 
     if (coreGlowMat.current) {
-        coreGlowMat.current.opacity = THREE.MathUtils.lerp(coreGlowMat.current.opacity, isProcessing ? 0.7 : 0.4, delta * 5);
+        coreGlowMat.current.opacity = THREE.MathUtils.lerp(coreGlowMat.current.opacity, isSpeaking ? 0.6 : isProcessing ? 0.7 : 0.4, delta * 5);
     }
   });
 
@@ -143,19 +153,26 @@ function AmbientDust({ isListening, isProcessing }: { isListening: boolean; isPr
 }
 
 // 4. The Canvas Wrapper (With the isPet check)
-export default function OdinCore({ isListening, isProcessing, onClick, isPet = false }: OdinCoreProps) {
+export default function OdinCore({ isListening, isProcessing, isSpeaking = false, onClick, isPet = false }: OdinCoreProps) {
   return (
     <div 
       className="w-full h-full cursor-pointer"
       onClick={onClick}
     >
-      <Canvas camera={{ position: [0, 0, 4] }}>
+      {/* THE FIX: Force WebGL alpha to true and explicitly override the clearColor 
+        to ensure 100% transparency on boot.
+      */}
+      <Canvas 
+        camera={{ position: [0, 0, 4] }}
+        gl={{ alpha: true, antialias: true }}
+        onCreated={({ gl }) => gl.setClearColor('#000000', 0)}
+      >
         <ambientLight intensity={2} />
         
-        {/* THE FIX: Only render the Sparkles if we are NOT in pet mode */}
+        {/* Only render the Sparkles if we are NOT in pet mode */}
         {!isPet && <AmbientDust isListening={isListening} isProcessing={isProcessing} />}
         
-        <FlowingCore isListening={isListening} isProcessing={isProcessing} />
+        <FlowingCore isListening={isListening} isProcessing={isProcessing} isSpeaking={isSpeaking} />
       </Canvas>
     </div>
   );

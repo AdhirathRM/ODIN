@@ -4,6 +4,9 @@ import { useState, useEffect, useRef } from 'react';
 import { Cpu, HardDrive, Activity, Shield, Terminal as TerminalIcon, Radio, CloudLightning, Send, Image as ImageIcon } from 'lucide-react';
 import OdinCore from './OdinCore';
 
+// ANTI-GARBAGE COLLECTION FIX: Hold the utterance in global memory so the browser doesn't delete it mid-sentence
+let globalUtterance: SpeechSynthesisUtterance | null = null;
+
 export default function Home() {
   const [stats, setStats] = useState({ cpu: 0, gpu: 0, ram: 0, net: 0 });
   const [weather, setWeather] = useState({ temp: "--", humidity: "--" });
@@ -15,6 +18,7 @@ export default function Home() {
   ]);
   const [isListening, setIsListening] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const [textInput, setTextInput] = useState("");
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   
@@ -25,10 +29,86 @@ export default function Home() {
     setLogs(prev => [message, ...prev.slice(0, 7)]);
   };
 
+  useEffect(() => {
+    const primeAudioEngine = () => {
+      if (typeof window !== "undefined" && window.speechSynthesis) {
+        const unlock = new SpeechSynthesisUtterance("\u200B"); 
+        unlock.volume = 0.01;
+        window.speechSynthesis.speak(unlock);
+        window.removeEventListener('click', primeAudioEngine);
+      }
+    };
+    window.addEventListener('click', primeAudioEngine);
+    return () => window.removeEventListener('click', primeAudioEngine);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      window.speechSynthesis.getVoices();
+      window.speechSynthesis.onvoiceschanged = () => {
+        window.speechSynthesis.getVoices();
+      };
+    }
+  }, []);
+
+  const triggerSystemCommand = async (actionName: 'shutdown_workspace' | 'sleep_system' | 'clear_docker' | 'lock_screen') => {
+    try {
+      addLog(`[SYSTEM] EXECUTING NATIVE OS OVERRIDE: ${actionName.toUpperCase()}`);
+      setIsProcessing(true);
+      
+      const response = await fetch('http://localhost:5000/api/system/command', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: actionName }),
+      });
+
+      const data = await response.json();
+      
+      if (data.success) {
+        addLog(`[O.D.I.N.]: ${data.message.toUpperCase()}`);
+        speak(data.message);
+      } else {
+        addLog(`[ERROR] OS COMMAND FAILED: ${data.error.toUpperCase()}`);
+        speak("System override failed. Check terminal logs.");
+      }
+    } catch (err) {
+      addLog("[ERROR] FAILED TO REACH SYSTEM BACKEND.");
+      console.error(err);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const processSystemCommands = (text: string): boolean => {
+    const cleanText = text.toLowerCase();
+    
+    if (cleanText.includes("done working") || cleanText.includes("close workspace")) {
+      triggerSystemCommand('shutdown_workspace');
+      return true;
+    } 
+    if (cleanText.includes("go to sleep") || cleanText.includes("suspend terminal")) {
+      triggerSystemCommand('sleep_system');
+      return true;
+    } 
+    if (cleanText.includes("lock screen") || cleanText.includes("lock the screen") || cleanText.includes("lock system")) {
+      triggerSystemCommand('lock_screen');
+      return true;
+    }
+    if (cleanText.includes("purge container") || cleanText.includes("clean docker")) {
+      triggerSystemCommand('clear_docker');
+      return true;
+    }
+    
+    return false;
+  };
+
   const askOdin = async (messageText: string) => {
-    // Allow submission if there's text OR an image
     if (!messageText.trim() && !imagePreview) return;
     
+    if (processSystemCommands(messageText)) {
+      return; 
+    }
+
     setIsProcessing(true);
     addLog(imagePreview ? "[SYSTEM] ROUTING TO LLava CORE..." : "[SYSTEM] PROCESSING QUERY THROUGH LOCAL QWEN CORE...");
     
@@ -38,7 +118,6 @@ export default function Home() {
         payload.image = imagePreview;
       }
 
-      // Clear preview immediately so the UI feels responsive
       setImagePreview(null);
 
       const response = await fetch('http://localhost:5000/api/chat', {
@@ -85,31 +164,47 @@ export default function Home() {
         setImagePreview(reader.result as string);
         addLog(`[SYSTEM] OPTICAL DATA LOADED: ${file.name.toUpperCase()}`);
       };
-      reader.readAsDataURL(file); // Converts image to Base64
+      reader.readAsDataURL(file);
     }
   };
 
   const speak = (text: string) => {
     if (typeof window !== "undefined" && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
+      window.speechSynthesis.resume();
+      
+      if (window.speechSynthesis.speaking) {
+          window.speechSynthesis.cancel();
+      }
+      
+      // Store the utterance globally so the browser cannot delete it
+      globalUtterance = new SpeechSynthesisUtterance(text);
+      
+      globalUtterance.onstart = () => setIsSpeaking(true);
+      globalUtterance.onend = () => setIsSpeaking(false);
+      globalUtterance.onerror = () => setIsSpeaking(false);
+
       const voices = window.speechSynthesis.getVoices();
       const preferredVoice = voices.find(voice => 
         voice.name.includes("Male") || voice.name.includes("David") || voice.name.includes("English (UK)")
       );
       
-      if (preferredVoice) utterance.voice = preferredVoice;
-      utterance.pitch = 0.8; 
-      utterance.rate = 1.1; 
-      window.speechSynthesis.speak(utterance);
+      if (preferredVoice) globalUtterance.voice = preferredVoice;
+      globalUtterance.pitch = 0.8; 
+      globalUtterance.rate = 1.1; 
+      
+      window.speechSynthesis.speak(globalUtterance);
     }
   };
 
   const handleToggleListen = async () => {
+    if (typeof window !== "undefined" && window.speechSynthesis && window.speechSynthesis.speaking) {
+        window.speechSynthesis.cancel();
+        setIsSpeaking(false);
+    }
+
     if (isListening) {
-      if (mediaRecorderRef.current) {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
         mediaRecorderRef.current.stop();
-        setIsListening(false);
       }
     } else {
       try {
@@ -118,6 +213,42 @@ export default function Home() {
         mediaRecorderRef.current = mediaRecorder;
         audioChunksRef.current = [];
 
+        const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
+        const analyser = audioContext.createAnalyser();
+        const source = audioContext.createMediaStreamSource(stream);
+        source.connect(analyser);
+        analyser.fftSize = 256;
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        
+        let silenceTimer: NodeJS.Timeout | null = null;
+        let hasSpoken = false;
+
+        const checkAudio = () => {
+          if (mediaRecorder.state !== "recording") return;
+
+          analyser.getByteFrequencyData(dataArray);
+          const volume = dataArray.reduce((a, b) => a + b, 0) / dataArray.length;
+
+          if (volume > 5) { 
+            hasSpoken = true;
+            if (silenceTimer) clearTimeout(silenceTimer);
+            
+            silenceTimer = setTimeout(() => {
+                if (mediaRecorder.state === "recording") {
+                    mediaRecorder.stop();
+                }
+            }, 2000);
+          }
+
+          requestAnimationFrame(checkAudio);
+        };
+
+        silenceTimer = setTimeout(() => {
+            if (!hasSpoken && mediaRecorder.state === "recording") {
+                mediaRecorder.stop();
+            }
+        }, 5000);
+
         mediaRecorder.ondataavailable = (event) => {
           if (event.data.size > 0) {
             audioChunksRef.current.push(event.data);
@@ -125,32 +256,38 @@ export default function Home() {
         };
 
         mediaRecorder.onstop = async () => {
-          setIsProcessing(true);
-          addLog("[SYSTEM] AUDIO CAPTURED. SENDING TO LOCAL TRANSCRIPTION ENGINE...");
+          setIsListening(false); 
+          if (audioContext.state !== 'closed') audioContext.close(); 
           
-          const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-          const formData = new FormData();
-          formData.append('audio', audioBlob, 'recording.webm');
+          if (hasSpoken) {
+              setIsProcessing(true);
+              addLog("[SYSTEM] AUDIO CAPTURED. SENDING TO LOCAL TRANSCRIPTION ENGINE...");
+              
+              const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+              const formData = new FormData();
+              formData.append('audio', audioBlob, 'recording.webm');
 
-          try {
-            const transcribeRes = await fetch('http://localhost:5000/api/transcribe', {
-              method: 'POST',
-              body: formData,
-            });
-            
-            const transcribeData = await transcribeRes.json();
-            
-            if (transcribeData.text && transcribeData.text.trim().length > 0) {
-                addLog(`[USER VOICE]: "${transcribeData.text.toUpperCase()}"`);
-                // If there's an image preview waiting, attach it to the voice command!
-                askOdin(transcribeData.text);
-            } else {
-                addLog("[SYSTEM] AUDIO UNRECOGNIZABLE OR EMPTY.");
+              try {
+                const transcribeRes = await fetch('http://localhost:5000/api/transcribe', {
+                  method: 'POST',
+                  body: formData,
+                });
+                
+                const transcribeData = await transcribeRes.json();
+                
+                if (transcribeData.text && transcribeData.text.trim().length > 0 && !transcribeData.text.includes("CRITICAL PYTHON ERROR")) {
+                    addLog(`[USER VOICE]: "${transcribeData.text.toUpperCase()}"`);
+                    askOdin(transcribeData.text);
+                } else {
+                    addLog(`[SYSTEM] AUDIO UNRECOGNIZABLE: ${transcribeData.text}`);
+                    setIsProcessing(false);
+                }
+              } catch (error) {
+                addLog("[ERROR] LOCAL TRANSCRIPTION FAILED.");
                 setIsProcessing(false);
-            }
-          } catch (error) {
-            addLog("[ERROR] LOCAL TRANSCRIPTION FAILED.");
-            setIsProcessing(false);
+              }
+          } else {
+              addLog("[SYSTEM] NO VOICE ACTIVITY DETECTED. MICROPHONE DISENGAGED.");
           }
           
           stream.getTracks().forEach(track => track.stop());
@@ -158,7 +295,9 @@ export default function Home() {
 
         mediaRecorder.start();
         setIsListening(true);
-        addLog("[SYSTEM] RAW MICROPHONE ACTIVE. RECORDING...");
+        addLog("[SYSTEM] RAW MICROPHONE ACTIVE. LISTENING...");
+        
+        checkAudio();
 
       } catch (err) {
         console.error("Microphone access denied:", err);
@@ -167,7 +306,10 @@ export default function Home() {
     }
   };
 
-  // Fetch Live Hardware Stats
+  useEffect(() => {
+    (window as any).toggleOdinMic = handleToggleListen;
+  }, [isListening]);
+
   useEffect(() => {
     const fetchStats = async () => {
       try {
@@ -184,7 +326,6 @@ export default function Home() {
     return () => clearInterval(interval);
   }, []);
 
-  // Fetch Live Weather Data on Boot
   useEffect(() => {
     const fetchWeather = async () => {
       try {
@@ -255,7 +396,7 @@ export default function Home() {
       <div className="col-span-2 row-span-2 flex flex-col items-center justify-end p-4 relative z-0">
         
         <div className="absolute inset-0 w-full h-full pointer-events-auto">
-           <OdinCore isListening={isListening} isProcessing={isProcessing} onClick={handleToggleListen} />
+           <OdinCore isListening={isListening} isProcessing={isProcessing} isSpeaking={isSpeaking} onClick={handleToggleListen} />
         </div>
 
         <div className="w-full max-w-xl relative z-20 flex flex-col gap-2 mb-4">
